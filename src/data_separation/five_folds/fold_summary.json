@@ -1,0 +1,29 @@
+{
+  "folds": {
+    "1": {
+      "test_subjects": 35,
+      "test_recordings": 35,
+      "test_episodes": 114
+    },
+    "2": {
+      "test_subjects": 34,
+      "test_recordings": 34,
+      "test_episodes": 113
+    },
+    "3": {
+      "test_subjects": 34,
+      "test_recordings": 34,
+      "test_episodes": 113
+    },
+    "4": {
+      "test_subjects": 34,
+      "test_recordings": 34,
+      "test_episodes": 113
+    },
+    "5": {
+      "test_subjects": 34,
+      "test_recordings": 34,
+      "test_episodes": 113
+    }
+  }
+}

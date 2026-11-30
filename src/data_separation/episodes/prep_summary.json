@@ -1,0 +1,11 @@
+{
+  "subjects": 171,
+  "soc_markers_verified_against_metadata": 1132,
+  "episodes": 566,
+  "completed_episodes": 566,
+  "right_censored_episodes": 0,
+  "recordings_with_duplicate_timestamp_rows": {
+    "10-041": 1,
+    "10-043": 1
+  }
+}
