@@ -55,8 +55,10 @@ def merge_data(
     ]
     agg_dict_pEEG = {col: 'mean' for col in agg_mean_pEEG_cols if col in pEEG.columns}
 
-    downsampled_raw = raw.resample(rule=resolution).agg(agg_dict_raw)
-    downsampled_pEEG = pEEG[list(agg_dict_pEEG.keys())] if resolution == '1s' else pEEG.resample(rule=resolution).agg(agg_dict_pEEG)
+    downsampled_raw = raw.resample(rule=resolution, closed='right', label='right').agg(agg_dict_raw)
+    if 'Endoscopy' in downsampled_raw.columns:
+        downsampled_raw['Endoscopy'] = downsampled_raw['Endoscopy'].ffill().fillna(0.0)
+    downsampled_pEEG = pEEG[list(agg_dict_pEEG.keys())] if resolution == '1s' else pEEG.resample(rule=resolution, closed='right', label='right').agg(agg_dict_pEEG)
 
     # --- Merging ---
     full_timed_data = downsampled_raw.merge(
@@ -101,7 +103,7 @@ def merge_all_recordings(
 
     return pd.concat(patient_dfs, ignore_index=True)
 
-def add_medication_features(data: pd.DataFrame):
+def add_medication_features(data: pd.DataFrame) -> pd.DataFrame:
     """Create new propofol and consciousness related features: 
     - time since last bolus received 
     - amount of last bolus received 
@@ -113,14 +115,76 @@ def add_medication_features(data: pd.DataFrame):
     Args:
         data (pd.DataFrame): raw data containing needed features ('SOC', 'MOAAS', 'Propofol')
     """
-    ...
+    df = data.copy()
 
-def create_labels(data: pd.DataFrame):
-    """Create the labels (y) needed for ML validation:
-    - Time to next RoC
-    - Event happened indicator
+    # --- Propofol bolus features ---
+    bolus_mask = df['Propofol'] > 0
+    last_bolus_time = df['Time'].where(bolus_mask).groupby(df['ID']).ffill()
+    df['time_since_last_bolus'] = (df['Time'] - last_bolus_time).dt.total_seconds()
+    df['last_bolus_amount'] = df['Propofol'].where(bolus_mask).groupby(df['ID']).ffill()
+
+    # chose cumulative feature to be split by episodes: take last conscious + current unconscious episodes into account only
+    roc_cycle = (df['SOC'] == 1).groupby(df['ID']).cumsum()
+    df['cumul_propofol'] = df['Propofol'].groupby([df['ID'], roc_cycle]).cumsum()
+
+    # --- Consciousness feature ---
+    loc_mask = df['SOC'] == 0
+    last_loc_time = df['Time'].where(loc_mask).groupby([df['ID'], roc_cycle]).ffill()
+    df['time_since_last_loc'] = (df['Time'] - last_loc_time).dt.total_seconds()
+
+    # --- Sedation (MOAAS) features ---
+    moaas_mask = df['MOAAS'].notna()
+    df['last_moaas'] = df['MOAAS'].groupby(df['ID']).ffill()
+    last_moaas_time = df['Time'].where(moaas_mask).groupby(df['ID']).ffill()
+    df['time_since_last_moaas'] = (df['Time'] - last_moaas_time).dt.total_seconds()
+
+    return df
+
+def create_labels(
+    data: pd.DataFrame,
+    episodes_path: str | Path,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Create the features (X) and labels (y) needed for survival ML validation:
+    - event_observed (bool): True if RoC occurred, False if right-censored
+    - time_to_roc (float): exact seconds remaining until next RoC (followup_end_time)
+
+    Slices the dataset to unconscious episodes from episodes_path and stores
+    ('ID', 'episode_id', 'Time', 'test_fold') in the MultiIndex of both X and y.
 
     Args:
-        data (pd.DataFrame): dataset containing 'SOC' feature to create these labels
+        data (pd.DataFrame): merged dataset after add_medication_features()
+        episodes_path (str | Path): path to episodes.csv (e.g. five_folds/episodes.csv)
     """
-    ...
+    episodes = pd.read_csv(episodes_path)
+    episodes['loc_time'] = pd.to_datetime(episodes['loc_time'], format='ISO8601')
+    episodes['followup_end_time'] = pd.to_datetime(episodes['followup_end_time'], format='ISO8601')
+
+    ep_cols = ['subject_id', 'episode_id', 'loc_time', 'followup_end_time', 'event_observed', 'test_fold']
+    matched = (
+        data[['ID', 'Time']]
+        .reset_index(names='row_idx')
+        .merge(episodes[ep_cols], left_on='ID', right_on='subject_id', how='inner')
+    )
+
+    in_episode = (matched['Time'] >= matched['loc_time']) & (
+        (matched['Time'] < matched['followup_end_time']) |
+        ((matched['event_observed'] == 0) & (matched['Time'] <= matched['followup_end_time']))
+    )
+    matched = matched.loc[in_episode].sort_values('row_idx').reset_index(drop=True)
+
+    index = pd.MultiIndex.from_frame(
+        matched[['ID', 'episode_id', 'Time', 'test_fold']]
+    )
+
+    drop_cols = [col for col in ['ID', 'Time', 'SOC', 'EVENT', 'Misc'] if col in data.columns]
+    X = data.loc[matched['row_idx']].drop(columns=drop_cols).set_axis(index, axis=0)
+
+    y = pd.DataFrame(
+        {
+            'event_observed': matched['event_observed'].astype(bool).to_numpy(),
+            'time_to_roc': (matched['followup_end_time'] - matched['Time']).dt.total_seconds().to_numpy(),
+        },
+        index=index,
+    )
+
+    return X, y
