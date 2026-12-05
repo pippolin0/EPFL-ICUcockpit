@@ -30,3 +30,21 @@ The script always saves the dataset in the repository's `data/` directory, regar
 Rerunning skips completed folders whose recorded files still exist with the expected sizes. This checks completion, not whether extracted files have been edited. Interrupted archive downloads restart; already completed folders are retained.
 
 ZIP files are removed after successful extraction. Add `--keep-archives` to retain them in the destination's `.downloads/` directory. Downloaded data is excluded from Git by `.gitignore`.
+
+## Build the processed dataset
+
+Once the dataset is downloaded (and with `pandas`, `numpy`, and `pyarrow` installed in your Python environment), run:
+
+```bash
+python3 src/run_preprocessing.py
+```
+
+This applies feature selection across all sets, resamples and merges all recordings to `1s` resolution, creates new features, creates the labels, slices the unconscious episodes with the 5-fold CV assignments from `src/data_separation/five_folds/episodes.csv`, and writes:
+
+```text
+data/processed/
+├── X.parquet  # (170,659 x 48) feature matrix indexed by (ID, episode_id, Time, test_fold)
+└── y.parquet  # (170,659 x 2) survival targets: event_observed (bool) and time_to_roc (float, s)
+```
+
+Remaining `NaN`s are intentionally left in `X.parquet` to avoid cross-fold data leakage; use `impute_fold(X_train, X_test)` from `src/data_preparation/data_preparation.py` inside each CV split so medians are fit strictly on `X_train`.

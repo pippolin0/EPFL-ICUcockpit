@@ -1,6 +1,67 @@
 """Functions preparing the dataset to be used for the ML pipeline"""
+import ast
 from pathlib import Path
+import numpy as np
 import pandas as pd
+
+
+# --- Step 2: Feature lists coming from feature_selection.ipynb & raw_feature_selection.ipynb ---
+
+SELECTED_STATIC_COLS = [
+    'age', 'bmi', 'weight', 'ASA',
+    'is_male', 'is_inpatient', 'is_left_handed',
+    'endo_EGD', 'endo_EUS',
+]
+
+SELECTED_PEEG_COLS = [
+    'abs_subdelta', 'abs_delta1', 'abs_theta', 'abs_alpha', 'abs_beta1', 'abs_beta2',
+    'rel_delta1', 'rel_delta2', 'rel_beta2', 'rel_gamma',
+    'sync_subdelta', 'sync_delta1', 'sync_delta2', 'sync_theta',
+    'sync_alpha', 'sync_beta1', 'sync_beta2', 'sync_gamma',
+    'MF', 'SEF95', 'PE31', 'PE32', 'PE61', 'SFS', 'CFS',
+    'WSMF49_16', 'WSMF_Klimpel_16',
+]
+
+# 6 direct vitals/events + 3 sparse source columns ('SOC', 'MOAAS', 'Propofol') needed in Steps 4-5
+SELECTED_RAW_COLS = [
+    'Intellivue/ECG_HR',
+    'Intellivue/RR',
+    'Intellivue/PLETH_SAT_O2',
+    'Intellivue/PLETH_PERF_REL',
+    'Intellivue/NIBP_MEAN',
+    'Endoscopy',
+    'SOC',
+    'MOAAS',
+    'Propofol',
+]
+
+
+def select_static_features(static: pd.DataFrame) -> pd.DataFrame:
+    """Encode categorical static variables and keep only the 9 selected static features (+ ID)."""
+    out = static.copy()
+    out['is_male'] = (out['sex'] == 'male').astype(int)
+    out['is_inpatient'] = (out['care_type'] == 'inpatient').astype(int)
+    out['is_left_handed'] = (out['handedness'] == 'left').astype(int)
+
+    parsed_endo = out['endoscopy_type'].apply(ast.literal_eval)
+    for proc in ['EGD', 'EUS']:
+        out[f'endo_{proc}'] = parsed_endo.apply(lambda lst: int(proc in lst))
+
+    return out[['ID'] + SELECTED_STATIC_COLS]
+
+
+def select_peeg_features(pEEG: pd.DataFrame) -> pd.DataFrame:
+    """Keep only the 27 selected pure EEG features (excluding duplicated raw columns)."""
+    return pEEG[SELECTED_PEEG_COLS].copy()
+
+
+def select_raw_features(raw: pd.DataFrame) -> pd.DataFrame:
+    """Keep only the selected raw features (+ source columns for Step 4-5), adding NaN if a track is absent."""
+    out = pd.DataFrame(index=raw.index)
+    for col in SELECTED_RAW_COLS:
+        out[col] = raw[col] if col in raw.columns else np.nan
+    return out
+
 
 def merge_data(
     raw: pd.DataFrame, 
@@ -26,9 +87,10 @@ def merge_data(
 
     # taken all raw features into account, not in dictionary if removed during feature analysis
     agg_mean_raw_cols = [
-    'Intellivue/ECG_II', 'Intellivue/EEG_1', 'Intellivue/EEG_2', 'Intellivue/PLETH', 'Intellivue/RESP', 
-    'Intellivue/ECG_HR', 'Intellivue/RR', 'Intellivue/PLETH_SAT_O2', 'Intellivue/PLETH_HR', 'Intellivue/PLETH_PERF_REL', 
-    'Intellivue/NIBP_SYS', 'Intellivue/NIBP_DIA', 'Intellivue/NIBP_MEAN']
+        'Intellivue/ECG_II', 'Intellivue/EEG_1', 'Intellivue/EEG_2', 'Intellivue/PLETH', 'Intellivue/RESP', 
+        'Intellivue/ECG_HR', 'Intellivue/RR', 'Intellivue/PLETH_SAT_O2', 'Intellivue/PLETH_HR', 'Intellivue/PLETH_PERF_REL', 
+        'Intellivue/NIBP_SYS', 'Intellivue/NIBP_DIA', 'Intellivue/NIBP_MEAN',
+    ]
     agg_last_raw_cols = ['SOC', 'MOAAS', 'Endoscopy', 'EVENT', 'Misc']
     agg_sum_raw_cols = ['Propofol']
     agg_dict_raw = (
@@ -58,7 +120,18 @@ def merge_data(
     downsampled_raw = raw.resample(rule=resolution, closed='right', label='right').agg(agg_dict_raw)
     if 'Endoscopy' in downsampled_raw.columns:
         downsampled_raw['Endoscopy'] = downsampled_raw['Endoscopy'].ffill().fillna(0.0)
-    downsampled_pEEG = pEEG[list(agg_dict_pEEG.keys())] if resolution == '1s' else pEEG.resample(rule=resolution, closed='right', label='right').agg(agg_dict_pEEG)
+    for nibp_col in ['Intellivue/NIBP_SYS', 'Intellivue/NIBP_DIA', 'Intellivue/NIBP_MEAN']:
+        if nibp_col in downsampled_raw.columns:
+            downsampled_raw[nibp_col] = downsampled_raw[nibp_col].ffill()
+    for vital_col in ['Intellivue/ECG_HR', 'Intellivue/RR', 'Intellivue/PLETH_SAT_O2', 'Intellivue/PLETH_PERF_REL']:
+        if vital_col in downsampled_raw.columns:
+            downsampled_raw[vital_col] = downsampled_raw[vital_col].ffill(limit=5)
+
+    downsampled_pEEG = (
+        pEEG[list(agg_dict_pEEG.keys())]
+        if resolution == '1s'
+        else pEEG.resample(rule=resolution, closed='right', label='right').agg(agg_dict_pEEG)
+    )
 
     # --- Merging ---
     full_timed_data = downsampled_raw.merge(
@@ -78,7 +151,7 @@ def merge_all_recordings(
     peeg_dir: str | Path,
     static_path: str | Path,
     resolution: str = '1s') -> pd.DataFrame:
-    """Load, downsample, and merge raw, pEEG, and static data across all patient recordings.
+    """Load, apply per-dataset feature selection, downsample, and merge across all patient recordings.
 
     Args:
         raw_dir (str | Path): directory containing '10-XXX.csv' raw files
@@ -88,20 +161,35 @@ def merge_all_recordings(
     """
     raw_dir = Path(raw_dir)
     peeg_dir = Path(peeg_dir)
+
+    # Step 1 & 2 (static): load and select static features once
     static = pd.read_csv(static_path)
+    static = select_static_features(static)
 
     patient_dfs = []
     for raw_path in sorted(raw_dir.glob('10-*.csv')):
         patient_id = int(raw_path.stem.split('-')[1])
         peeg_path = peeg_dir / f'{raw_path.stem}_pEEG.csv'
 
-        raw = pd.read_csv(raw_path, index_col=0, parse_dates=True, low_memory=False)
-        pEEG = pd.read_csv(peeg_path, index_col=0, parse_dates=True, na_values=['?'])
+        # Step 1: load raw (only needed columns if present) & pEEG
+        avail_raw_cols = pd.read_csv(raw_path, nrows=0).columns
+        use_raw_cols = ['Time'] + [c for c in SELECTED_RAW_COLS if c in avail_raw_cols]
+        raw = pd.read_csv(raw_path, usecols=use_raw_cols, index_col=0, na_values=['?', 'NA', ''], low_memory=False)
+        raw.index = pd.to_datetime(raw.index, format='ISO8601')
 
+        pEEG = pd.read_csv(peeg_path, index_col=0, na_values=['?', 'NA', ''])
+        pEEG.index = pd.to_datetime(pEEG.index, format='ISO8601')
+
+        # Step 2: apply feature selection to raw & pEEG
+        raw = select_raw_features(raw)
+        pEEG = select_peeg_features(pEEG)
+
+        # Step 3: downsample and merge
         df_patient = merge_data(raw, pEEG, static, patient_id=patient_id, resolution=resolution)
         patient_dfs.append(df_patient)
 
     return pd.concat(patient_dfs, ignore_index=True)
+
 
 def add_medication_features(data: pd.DataFrame) -> pd.DataFrame:
     """Create new propofol and consciousness related features: 
@@ -113,7 +201,7 @@ def add_medication_features(data: pd.DataFrame) -> pd.DataFrame:
     - time since last MOAA/S measure 
 
     Args:
-        data (pd.DataFrame): raw data containing needed features ('SOC', 'MOAAS', 'Propofol')
+        data (pd.DataFrame): merged data containing needed features ('SOC', 'MOAAS', 'Propofol')
     """
     df = data.copy()
 
@@ -139,6 +227,7 @@ def add_medication_features(data: pd.DataFrame) -> pd.DataFrame:
     df['time_since_last_moaas'] = (df['Time'] - last_moaas_time).dt.total_seconds()
 
     return df
+
 
 def create_labels(
     data: pd.DataFrame,
@@ -176,7 +265,8 @@ def create_labels(
         matched[['ID', 'episode_id', 'Time', 'test_fold']]
     )
 
-    drop_cols = [col for col in ['ID', 'Time', 'SOC', 'EVENT', 'Misc'] if col in data.columns]
+    # Drop identifiers and sparse raw event columns already used for feature/label creation
+    drop_cols = [col for col in ['ID', 'Time', 'SOC', 'Propofol', 'MOAAS', 'EVENT', 'Misc'] if col in data.columns]
     X = data.loc[matched['row_idx']].drop(columns=drop_cols).set_axis(index, axis=0)
 
     y = pd.DataFrame(
@@ -188,3 +278,17 @@ def create_labels(
     )
 
     return X, y
+
+
+def impute_fold(
+    X_train: pd.DataFrame,
+    X_test: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Impute remaining NaN values in both X_train and X_test using medians computed strictly on X_train.
+
+    Guarantees 0 NaN values for survival models (e.g. RandomSurvivalForest, Coxnet) while preventing
+    any test-fold data leakage into the imputation statistics.
+    """
+    train_medians = X_train.median(numeric_only=True)
+    return X_train.fillna(train_medians), X_test.fillna(train_medians)
+
