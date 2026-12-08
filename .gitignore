@@ -2,3 +2,6 @@
 __pycache__/
 
 .vscode
+src/data_preparation/__init__.py
+src/models_training/rsf_tuning_summary.csv
+src/models_training/figures 
