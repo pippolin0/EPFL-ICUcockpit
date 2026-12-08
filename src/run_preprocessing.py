@@ -6,6 +6,7 @@ import pandas as pd
 from data_preparation.data_preparation import (
     merge_all_recordings,
     add_medication_features,
+    downsample_data,
     create_labels,
     impute_fold,
 )
@@ -19,22 +20,24 @@ DEFAULT_OUT_DIR = REPO_ROOT / 'data' / 'processed'
 
 
 def run_pipeline(
-    resolution: str = '1s',
+    resolution: str = '10s',
     output_dir: Path | None = DEFAULT_OUT_DIR,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    # Steps 1, 2 & 3: Load datasets, select features per dataset, downsample & merge
-    print(f'[1-3/7] Loading, selecting features, and merging all recordings at {resolution}...')
+    # Steps 1, 2 & 3: Load datasets, select features per dataset, merge at 1s
+    print('[1-3/7] Loading, selecting features, and merging all recordings at 1s...')
     merged = merge_all_recordings(
         raw_dir=RAW_DIR,
         peeg_dir=PEEG_DIR,
         static_path=STATIC_PATH,
-        resolution=resolution,
+        resolution='1s',
     )
     print(f'        Merged shape: {merged.shape} across {merged["ID"].nunique()} patients')
 
-    # Step 4: Add engineered medication, LOC, and MOAAS features
-    print('[4/7]   Adding medication, LOC, and MOAAS engineered features...')
+    # Step 4: Add engineered medication, LOC, and MOAAS features at 1s, then downsample
+    print(f'[4/7]   Adding engineered features at 1s and downsampling to {resolution}...')
     enriched = add_medication_features(merged)
+    enriched = downsample_data(enriched, resolution=resolution)
+    print(f'        Downsampled shape ({resolution}): {enriched.shape}')
 
     # Steps 5 & 6: Create survival labels and slice/tag unconscious episodes with episodes.csv
     print('[5-6/7] Slicing unconscious episodes and creating (X, y) with fold tags...')
@@ -48,8 +51,8 @@ def run_pipeline(
     if output_dir is not None:
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
-        x_path = output_dir / 'X.parquet'
-        y_path = output_dir / 'y.parquet'
+        x_path = output_dir / f'X_{resolution}.parquet'
+        y_path = output_dir / f'y_{resolution}.parquet'
         X.to_parquet(x_path)
         y.to_parquet(y_path)
         print(f'[7/7]   Saved X -> {x_path} ({x_path.stat().st_size / 1e6:.2f} MB)')
@@ -80,7 +83,7 @@ def report_missing_values(X: pd.DataFrame) -> pd.DataFrame:
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--resolution', default='1s', help='Downsampling resolution >= 1s (default: 1s)')
+    parser.add_argument('--resolution', default='10s', help='Downsampling resolution >= 1s (default: 10s)')
     parser.add_argument('--output-dir', type=Path, default=DEFAULT_OUT_DIR, help='Output directory for X/y parquet')
     args = parser.parse_args()
 

@@ -83,15 +83,12 @@ def merge_data(
         patient_id (int): study ID of the patient recording (e.g. 3 for '10-003.csv')
         resolution (str): the resolution at which all features are merged, default is '1s'
     """
-    # --- Downsampling rules: raw ---
-
-    # taken all raw features into account, not in dictionary if removed during feature analysis
+    # --- Downsampling rules: raw (selected features only) ---
     agg_mean_raw_cols = [
-        'Intellivue/ECG_II', 'Intellivue/EEG_1', 'Intellivue/EEG_2', 'Intellivue/PLETH', 'Intellivue/RESP', 
-        'Intellivue/ECG_HR', 'Intellivue/RR', 'Intellivue/PLETH_SAT_O2', 'Intellivue/PLETH_HR', 'Intellivue/PLETH_PERF_REL', 
-        'Intellivue/NIBP_SYS', 'Intellivue/NIBP_DIA', 'Intellivue/NIBP_MEAN',
+        'Intellivue/ECG_HR', 'Intellivue/RR', 'Intellivue/PLETH_SAT_O2',
+        'Intellivue/PLETH_PERF_REL', 'Intellivue/NIBP_MEAN',
     ]
-    agg_last_raw_cols = ['SOC', 'MOAAS', 'Endoscopy', 'EVENT', 'Misc']
+    agg_last_raw_cols = ['SOC', 'MOAAS', 'Endoscopy']
     agg_sum_raw_cols = ['Propofol']
     agg_dict_raw = (
         {col: 'mean' for col in agg_mean_raw_cols if col in raw.columns} |
@@ -99,33 +96,21 @@ def merge_data(
         {col: 'sum' for col in agg_sum_raw_cols if col in raw.columns}
     )
 
-    # --- Downsampling rules: pEEG ---
-
-    # ensures the 8 duplicated columns from raw data are excluded - keep as much independence from feature analysis as possible
-    agg_mean_pEEG_cols = [
-        'abs_subdelta', 'abs_delta1', 'abs_delta2', 'abs_theta',
-        'abs_alpha', 'abs_beta1', 'abs_beta2', 'abs_gamma',
-        'rel_subdelta', 'rel_delta1', 'rel_delta2', 'rel_theta',
-        'rel_alpha', 'rel_beta1', 'rel_beta2', 'rel_gamma',
-        'sync_subdelta', 'sync_delta1', 'sync_delta2', 'sync_theta',
-        'sync_alpha', 'sync_beta1', 'sync_beta2', 'sync_gamma',
-        'MF', 'SEF95', 'WSMF30', 'WSMF49',
-        'PE31', 'PE32', 'PE61',
-        'SFS', 'CFS', 'PFS',
-        'WSMF_Klimpel', 'MF_Jordan', 'SEF95_Jordan',
-        'WSMF30_16', 'WSMF49_16', 'WSMF_Klimpel_16',
-    ]
-    agg_dict_pEEG = {col: 'mean' for col in agg_mean_pEEG_cols if col in pEEG.columns}
+    # --- Downsampling rules: pEEG (selected features only) ---
+    agg_dict_pEEG = {col: 'mean' for col in SELECTED_PEEG_COLS if col in pEEG.columns}
 
     downsampled_raw = raw.resample(rule=resolution, closed='right', label='right').agg(agg_dict_raw)
     if 'Endoscopy' in downsampled_raw.columns:
         downsampled_raw['Endoscopy'] = downsampled_raw['Endoscopy'].ffill().fillna(0.0)
-    for nibp_col in ['Intellivue/NIBP_SYS', 'Intellivue/NIBP_DIA', 'Intellivue/NIBP_MEAN']:
-        if nibp_col in downsampled_raw.columns:
-            downsampled_raw[nibp_col] = downsampled_raw[nibp_col].ffill()
-    for vital_col in ['Intellivue/ECG_HR', 'Intellivue/RR', 'Intellivue/PLETH_SAT_O2', 'Intellivue/PLETH_PERF_REL']:
-        if vital_col in downsampled_raw.columns:
-            downsampled_raw[vital_col] = downsampled_raw[vital_col].ffill(limit=5)
+    if 'Intellivue/NIBP_MEAN' in downsampled_raw.columns:
+        downsampled_raw['Intellivue/NIBP_MEAN'] = downsampled_raw['Intellivue/NIBP_MEAN'].ffill()
+
+    # Keep vital-sign forward-fill capped at 5 seconds regardless of resolution
+    vital_ffill_limit = int(pd.Timedelta('5s') // pd.Timedelta(resolution))
+    if vital_ffill_limit > 0:
+        for vital_col in ['Intellivue/ECG_HR', 'Intellivue/RR', 'Intellivue/PLETH_SAT_O2', 'Intellivue/PLETH_PERF_REL']:
+            if vital_col in downsampled_raw.columns:
+                downsampled_raw[vital_col] = downsampled_raw[vital_col].ffill(limit=vital_ffill_limit)
 
     downsampled_pEEG = (
         pEEG[list(agg_dict_pEEG.keys())]
@@ -227,6 +212,38 @@ def add_medication_features(data: pd.DataFrame) -> pd.DataFrame:
     df['time_since_last_moaas'] = (df['Time'] - last_moaas_time).dt.total_seconds()
 
     return df
+
+
+def downsample_data(data: pd.DataFrame, resolution: str = '10s') -> pd.DataFrame:
+    """Downsample the 1s enriched dataset to a coarser resolution (e.g. '10s', '30s').
+
+    Continuous vitals and pEEG features are averaged over each bin; state, engineered,
+    and static features take the last value in the bin.
+    """
+    if resolution == '1s':
+        return data
+
+    mean_cols = [
+        'Intellivue/ECG_HR', 'Intellivue/RR', 'Intellivue/PLETH_SAT_O2',
+        'Intellivue/PLETH_PERF_REL', 'Intellivue/NIBP_MEAN',
+    ] + SELECTED_PEEG_COLS
+
+    feature_cols = [c for c in data.columns if c not in ('ID', 'Time')]
+    agg_dict = {col: ('mean' if col in mean_cols else 'last') for col in feature_cols}
+
+    downsampled_dfs = []
+    for patient_id, df_patient in data.groupby('ID', sort=False):
+        df_res = (
+            df_patient.set_index('Time')
+            .resample(rule=resolution, closed='right', label='right')
+            .agg(agg_dict)
+            .dropna(how='all')
+            .reset_index()
+        )
+        df_res.insert(0, 'ID', patient_id)
+        downsampled_dfs.append(df_res)
+
+    return pd.concat(downsampled_dfs, ignore_index=True)
 
 
 def create_labels(

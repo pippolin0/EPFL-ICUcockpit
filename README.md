@@ -39,12 +39,19 @@ Once the dataset is downloaded (and with `pandas`, `numpy`, and `pyarrow` instal
 python3 src/run_preprocessing.py
 ```
 
-This applies feature selection across all sets, resamples and merges all recordings to `1s` resolution, creates new features, creates the labels, slices the unconscious episodes with the 5-fold CV assignments from `src/data_separation/five_folds/episodes.csv`, and writes:
+This applies feature selection across all sets, merges recordings and builds engineered temporal features at `1s`, downsamples to the target resolution (default: `10s`), creates survival labels, slices the unconscious episodes with the 5-fold CV assignments from `src/data_separation/five_folds/episodes.csv`, and writes:
 
 ```text
 data/processed/
-├── X.parquet  # (170,659 x 48) feature matrix indexed by (ID, episode_id, Time, test_fold)
-└── y.parquet  # (170,659 x 2) survival targets: event_observed (bool) and time_to_roc (float, s)
+├── X_10s.parquet  # (17,062 x 48) feature matrix indexed by (ID, episode_id, Time, test_fold)
+└── y_10s.parquet  # (17,062 x 2) survival targets: event_observed (bool) and time_to_roc (float, s)
 ```
 
-Remaining `NaN`s are intentionally left in `X.parquet` to avoid cross-fold data leakage; use `impute_fold(X_train, X_test)` from `src/data_preparation/data_preparation.py` inside each CV split so medians are fit strictly on `X_train`.
+To generate a dataset at another resolution (e.g. `1s` or `30s`) without overwriting existing files, pass `--resolution`:
+
+```bash
+python3 src/run_preprocessing.py --resolution 30s
+# -> writes data/processed/X_30s.parquet and data/processed/y_30s.parquet
+```
+
+Remaining `NaN`s are intentionally left in `X_<resolution>.parquet` to avoid cross-fold data leakage; use `impute_fold(X_train, X_test)` from `src/data_preparation/data_preparation.py` inside each CV split so medians are fit strictly on `X_train`.
