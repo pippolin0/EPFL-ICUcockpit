@@ -5,3 +5,4 @@ __pycache__/
 src/data_preparation/__init__.py
 src/models_training/rsf_tuning_summary.csv
 src/models_training/figures 
+src/data_analysis/figures 
