@@ -1,0 +1,11 @@
+# Default environment name: dose-i-project
+# To use a custom name, run: conda env create -f environment.yml -n <env-name>
+name: dose-i-project
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python>=3.11,<3.15
+  - pip
+  - pip:
+      - -r requirements.txt

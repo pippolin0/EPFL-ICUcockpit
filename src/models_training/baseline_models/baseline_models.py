@@ -27,14 +27,14 @@ if str(REPO_ROOT / "src") not in sys.path:
 from data_preparation.data_preparation import impute_fold
 
 
-def load_data(processed_dir=None):
-    """Load processed X and y parquet files."""
+def load_data(processed_dir=None, resolution="10s"):
+    """Load processed X_<resolution>.parquet and y_<resolution>.parquet files."""
     if processed_dir is None:
         processed_dir = REPO_ROOT / "data" / "processed"
     processed_dir = Path(processed_dir)
 
-    X = pd.read_parquet(processed_dir / "X.parquet")
-    y = pd.read_parquet(processed_dir / "y.parquet")
+    X = pd.read_parquet(processed_dir / f"X_{resolution}.parquet")
+    y = pd.read_parquet(processed_dir / f"y_{resolution}.parquet")
     return X, y
 
 

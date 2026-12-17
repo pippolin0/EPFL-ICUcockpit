@@ -1,0 +1,19 @@
+# Core data & array processing
+numpy>=1.26
+pandas>=2.0
+pyarrow>=14.0
+scipy>=1.11
+
+# Survival analysis & machine learning
+scikit-learn>=1.4
+scikit-survival>=0.23
+lifelines>=0.30
+
+# Visualization
+matplotlib>=3.7
+seaborn>=0.13
+
+# Notebooks
+ipython>=8.0
+ipykernel>=6.0
+jupyterlab>=4.0
